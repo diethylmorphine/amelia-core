@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from dataclasses import dataclass, field
 
 from .. import lang
 
@@ -19,13 +20,24 @@ async def _noop(_: str) -> None:
     """Заглушка, когда обработчик потока сломался."""
 
 
+@dataclass(slots=True)
+class AvailabilityProbe:
+    available: bool | None = None
+    checked_at: float = 0.0
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
 class OllamaProvider:
+    models_path = "/api/tags"
+
     def __init__(self, base_url: str, model: str, embed_model: str, timeout: float = 120.0,
                  probe_ttl: float = 30.0, options: dict | None = None,
-                 strip_foreign: bool = True) -> None:
+                 strip_foreign: bool = True, *, embedder=None,
+                 probe: AvailabilityProbe | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.embed_model = embed_model
+        self._embedder = embedder
         self.timeout = timeout
         self.probe_ttl = probe_ttl
         # Параметры сэмплирования. Без них Ollama берёт свои дефолты
@@ -34,8 +46,15 @@ class OllamaProvider:
         self.options = options or {}
         self.strip_foreign = strip_foreign
         self.stats: Counter[str] = Counter()
-        self._available: bool | None = None
-        self._checked_at: float = 0.0
+        self._availability = probe if probe is not None else AvailabilityProbe()
+
+    @property
+    def _checked_at(self) -> float:
+        return self._availability.checked_at
+
+    @_checked_at.setter
+    def _checked_at(self, value: float) -> None:
+        self._availability.checked_at = value
 
     # --- транспорт -------------------------------------------------------
     def _post(self, path: str, payload: dict) -> dict:
@@ -59,24 +78,28 @@ class OllamaProvider:
         своих дней считала модель мёртвой. Для процесса, который живёт неделями,
         это фатально, поэтому проверка протухает и повторяется сама.
         """
-        age = time.monotonic() - self._checked_at
-        if self._available is not None and not recheck and age < self.probe_ttl:
-            return self._available
+        state = self._availability
+        async with state.lock:
+            age = time.monotonic() - state.checked_at
+            if state.available is not None and not recheck and age < self.probe_ttl:
+                return state.available
 
-        was = self._available
-        try:
-            await asyncio.to_thread(
-                urllib.request.urlopen, f"{self.base_url}/api/tags", None, 3.0
-            )
-            self._available = True
-        except Exception as exc:
-            log.debug("Ollama недоступна: %s", exc)
-            self._available = False
-        self._checked_at = time.monotonic()
+            was = state.available
+            try:
+                await asyncio.to_thread(self._probe)
+                state.available = True
+            except Exception as exc:
+                log.debug("Сервер модели недоступен: %s", exc)
+                state.available = False
+            state.checked_at = time.monotonic()
 
-        if was is not None and was != self._available:
-            log.info("Модель %s", "вернулась" if self._available else "пропала")
-        return self._available
+            if was is not None and was != state.available:
+                log.info("Модель %s", "вернулась" if state.available else "пропала")
+            return state.available
+
+    def _probe(self) -> None:
+        with urllib.request.urlopen(f"{self.base_url}{self.models_path}", timeout=3.0):
+            pass
 
     async def complete(self, prompt: str, system: str | None = None, on_token=None,
                        language: str | None = None) -> str:
@@ -153,6 +176,24 @@ class OllamaProvider:
         return lang.clean(raw, strip=self.strip_foreign and bool(language))
 
     async def _stream(self, messages: list[dict], on_token) -> str:
+        return await self._stream_http(
+            "/api/chat",
+            {"model": self.model, "messages": messages, "stream": True, "options": self.options},
+            on_token,
+        )
+
+    def _stream_pieces(self, response):
+        for line in response:
+            if not line.strip():
+                continue
+            chunk = json.loads(line.decode("utf-8"))
+            piece = chunk.get("message", {}).get("content", "")
+            if piece:
+                yield piece
+            if chunk.get("done"):
+                break
+
+    async def _stream_http(self, path: str, payload: dict, on_token) -> str:
         """Читаем NDJSON в отдельном потоке, куски отдаём в цикл событий."""
         queue: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
@@ -160,22 +201,14 @@ class OllamaProvider:
         def reader() -> None:
             try:
                 request = urllib.request.Request(
-                    f"{self.base_url}/api/chat",
-                    data=json.dumps({"model": self.model, "messages": messages,
-                                     "stream": True, "options": self.options}).encode("utf-8"),
+                    f"{self.base_url}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                    for line in response:
-                        if not line.strip():
-                            continue
-                        chunk = json.loads(line.decode("utf-8"))
-                        piece = chunk.get("message", {}).get("content", "")
-                        if piece:
-                            loop.call_soon_threadsafe(queue.put_nowait, piece)
-                        if chunk.get("done"):
-                            break
+                    for piece in self._stream_pieces(response):
+                        loop.call_soon_threadsafe(queue.put_nowait, piece)
             except Exception as exc:
                 loop.call_soon_threadsafe(queue.put_nowait, exc)
             finally:
@@ -203,6 +236,11 @@ class OllamaProvider:
         return "".join(parts).strip()
 
     async def embed(self, text: str) -> list[float]:
+        if self._embedder is not None:
+            return await self._embedder.embed(text)
+        return await self._embed(text)
+
+    async def _embed(self, text: str) -> list[float]:
         try:
             data = await self._apost(
                 "/api/embeddings", {"model": self.embed_model, "prompt": text}

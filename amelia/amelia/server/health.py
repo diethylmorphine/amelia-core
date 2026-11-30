@@ -3,7 +3,7 @@
 Процесс, который работает месяцами, обязан уметь две вещи: сообщать наружу,
 что он ещё жив, и внятно отвечать на вопрос «что с тобой». Первое делает
 sd_notify (systemd перезапустит зависший процесс), второе — крошечный
-HTTP-эндпоинт на localhost.
+HTTP-эндпоинт на localhost. Поднимается только в режиме service.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import os
 import socket
 import time
 from datetime import datetime, timezone
+
+from ..core.llm.roles import model_names
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +104,7 @@ class Health:
             "now": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "llm": await kernel.llm.available(),
             "model": kernel.config.llm_model,
+            "models_by_role": model_names(kernel.config),
             "modules": len(kernel.modules),
             "tools": len(kernel.agent.toolbox()),
             "memories": memories,

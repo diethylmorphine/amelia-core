@@ -12,6 +12,14 @@ from .intents import Intent
 
 # Порядок важен: первое совпадение побеждает.
 RULES: list[tuple[re.Pattern[str], Intent]] = [
+    # Календарь — первым: «запиши в календарь» не должно уехать в заметки.
+    (re.compile(r"^\s*/?(отмени|удали|убери)\s+(событие|встречу)\b", re.I), Intent.CAL_CANCEL),
+    (re.compile(r"^\s*/?(экспорт|выгрузи|выгрузка)\s+календар\w*", re.I), Intent.CAL_EXPORT),
+    (re.compile(r"^\s*/?(импорт|импортируй|загрузи)\s+календар\w*", re.I), Intent.CAL_IMPORT),
+    (re.compile(r"^\s*/?(добавь|внеси|запиши|поставь|занеси)\s+в\s+календар\w*", re.I), Intent.CAL_ADD),
+    (re.compile(r"^\s*/?(запланируй|событие:?)(?=\s)", re.I), Intent.CAL_ADD),
+    (re.compile(r"^\s*/?(календарь|мои события|события|что у меня\s+(сегодня|завтра|на неделе|в календаре))\b",
+                re.I), Intent.CAL_LIST),
     (re.compile(r"^\s*/?(отмени|удали)\s+(напоминание|напоминалку)\b", re.I), Intent.REMIND_CANCEL),
     (re.compile(r"^\s*/?(напоминания|мои напоминания|что запланировано|расписание)\b", re.I), Intent.REMIND_LIST),
     (re.compile(r"^\s*/?(напомни|напоминай|разбуди)\b", re.I), Intent.REMIND),

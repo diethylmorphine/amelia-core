@@ -58,6 +58,9 @@ cp "$SRC/deploy/logrotate.amelia" /etc/logrotate.d/amelia
 sed -i "s|^AMELIA_LLM_MODEL=.*|AMELIA_LLM_MODEL=$MODEL|" "$APP_DIR/.env"
 sed -i "s|^AMELIA_DB_PATH=.*|AMELIA_DB_PATH=$APP_DIR/data/amelia.db|" "$APP_DIR/.env"
 sed -i "s|^AMELIA_VAULT_PATH=.*|AMELIA_VAULT_PATH=$APP_DIR/vault|" "$APP_DIR/.env"
+# Серверные дополнения: на ПК они выключены, здесь — нужны.
+sed -i "s|^#\? *AMELIA_UPKEEP_ENABLED=.*|AMELIA_UPKEEP_ENABLED=true|" "$APP_DIR/.env"
+grep -q '^AMELIA_UPKEEP_ENABLED=' "$APP_DIR/.env" || echo 'AMELIA_UPKEEP_ENABLED=true' >> "$APP_DIR/.env"
 chown "$APP_USER:$APP_USER" "$APP_DIR/.env"
 chmod 600 "$APP_DIR/.env"
 systemctl daemon-reload

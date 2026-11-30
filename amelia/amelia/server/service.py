@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from .base import Client
+from ..clients.base import Client
+from .health import Health
 
 log = logging.getLogger(__name__)
 
@@ -20,15 +21,19 @@ class ServiceClient(Client):
 
     async def run(self) -> None:
         config = self.kernel.config
+        health = Health(self.kernel, config.health_host, config.health_port)
+        await health.start()
         tasks: list[asyncio.Task] = []
 
         if config.bot_token:
-            from .telegram import TelegramClient
+            from ..clients.telegram import TelegramClient
             telegram = TelegramClient(self.kernel)
             tasks.append(asyncio.create_task(self._guard(telegram), name="telegram"))
         else:
             log.warning("AMELIA_BOT_TOKEN не задан — работаю без Telegram: "
                         "планировщик, обслуживание и здоровье")
+        if not config.upkeep_enabled:
+            log.warning("AMELIA_UPKEEP_ENABLED=false — ночные бэкапы и подрезка журналов выключены")
 
         log.info("Служба запущена. Остановка — SIGTERM.")
         try:
@@ -37,6 +42,7 @@ class ServiceClient(Client):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await health.stop()
 
     async def _guard(self, client: Client) -> None:
         """Клиент упал — не роняем службу, ждём и поднимаем заново."""

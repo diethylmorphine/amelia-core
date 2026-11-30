@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..llm.roles import llm_for
 from .templates import repair_prompt, system_prompt, user_prompt
 from .validator import validate_skill_code
 
@@ -61,7 +62,8 @@ class Forge:
     async def create(self, request_text: str) -> ForgeResult:
         if not self.kernel.config.forge_enabled:
             return ForgeResult(False, "Кузница выключена (AMELIA_FORGE_ENABLED=false)")
-        if not await self.kernel.llm.available():
+        llm = llm_for(self.kernel, "forge")
+        if not await llm.available():
             return ForgeResult(False, "Модель недоступна — писать навык нечем")
 
         extra = set(self.kernel.config.forge_extra_imports)
@@ -71,7 +73,7 @@ class Forge:
 
         for attempt in range(1, self.kernel.config.forge_attempts + 1):
             full_prompt = prompt if attempt == 1 else f"{prompt}\n\n{repair_prompt(problems)}"
-            raw = await self.kernel.llm.complete(full_prompt, system=system)
+            raw = await llm.complete(full_prompt, system=system)
 
             draft, problems = self._parse(raw)
             if problems:
