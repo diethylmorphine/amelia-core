@@ -31,7 +31,7 @@ def main() -> None:
     elif args.client == "telegram":
         from .clients.telegram import TelegramClient as ClientCls
     else:
-        from .clients.service import ServiceClient as ClientCls
+        from .server.service import ServiceClient as ClientCls
 
     asyncio.run(_run(config, ClientCls))
 

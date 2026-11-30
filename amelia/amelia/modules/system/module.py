@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ...core.context import Request, Response
+from ...core.llm.roles import model_status
 from ...core.logic.intents import Intent
 from ...core.module import Module
 
@@ -53,6 +54,7 @@ class SystemModule(Module):
         scheduler = "вкл" if config.scheduler_enabled else "выкл"
         return (
             f"Модель: {config.llm_model} ({online})\n"
+            f"{model_status(config)}\n"
             f"Модулей: {len(kernel.modules)}, инструментов: {len(kernel.agent.toolbox())}\n"
             f"Память: {await kernel.memory.count()} записей\n"
             f"Сессии: {sessions}, реплик в окне: {turns}\n"

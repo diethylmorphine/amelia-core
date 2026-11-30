@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from ...core.context import Request, Response
+from ...core.llm.roles import llm_for
 from ...core.logic.intents import Intent
 from ...core.module import Module
 from ...core.session import session_key
@@ -28,9 +29,10 @@ class ChatModule(Module):
         if intent == Intent.FORGET:
             return await self._forget(request, intent)
 
-        if not await self.kernel.llm.available():
+        llm = llm_for(self.kernel, "chat")
+        if not await llm.available():
             return self.reply(
-                "Модель сейчас недоступна — запусти Ollama. Команды по ключевым словам "
+                "Модель сейчас недоступна — запусти сервер модели. Команды по ключевым словам "
                 "при этом работают: помощь, запомни, вспомни, напомни.",
                 intent,
             )
@@ -43,7 +45,7 @@ class ChatModule(Module):
                 return self.reply(result.text, intent, steps=result.steps, tools=",".join(result.calls))
 
         prompt = f"{context}\n\nВопрос: {request.text}" if context else request.text
-        answer = await self.kernel.llm.complete(
+        answer = await llm.complete(
             prompt, system=SYSTEM, on_token=request.on_token,
             language=request.meta.get("lang"),
         )

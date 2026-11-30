@@ -137,21 +137,6 @@ async def test_recurring_job_is_not_duplicated_on_restart(kernel):
     assert await kernel.scheduler.count_pending() == 0   # служебная в напоминания не течёт
 
 
-# --- здоровье -------------------------------------------------------------
-
-async def test_health_snapshot_reports_state(kernel):
-    snapshot = await kernel.health.snapshot()
-    assert snapshot["status"] == "ok"
-    assert snapshot["modules"] >= 6
-    assert "jobs_pending" in snapshot
-
-
-def test_sd_notify_is_silent_outside_systemd(monkeypatch):
-    from amelia.core.health import sd_notify
-    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
-    assert sd_notify("READY=1") is False
-
-
 def _req(text: str):
     from amelia.core.context import Request
     return Request(text=text)

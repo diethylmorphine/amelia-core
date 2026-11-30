@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 log = logging.getLogger(__name__)
 
 # Задачи, которые Амелия ставит себе сама: в «напоминаниях» им не место.
-INTERNAL_KINDS = ("maintenance",)
+INTERNAL_KINDS = ("maintenance", "tg_digest", "calendar_sync")
 
 
 @dataclass(slots=True)
@@ -112,6 +112,18 @@ class Scheduler:
             "SELECT * FROM jobs WHERE status = 'pending' AND run_at <= ? ORDER BY run_at", (stamp,)
         ).fetchall()
         return [self._row(row) for row in rows]
+
+    async def update_recurring_interval(self, *, kind: str, every: int) -> None:
+        """Обновить интервал и приблизить ближайший запуск при его сокращении."""
+        earlier = datetime.now(timezone.utc) + timedelta(seconds=every)
+        async with self._lock:
+            self.db.execute(
+                "UPDATE jobs SET every = ?,"
+                " run_at = CASE WHEN every > ? THEN MIN(run_at, ?) ELSE run_at END"
+                " WHERE kind = ? AND status = 'pending' AND every IS NOT ?",
+                (every, every, earlier.isoformat(timespec="seconds"), kind, every),
+            )
+            self.db.commit()
 
     async def pending(
         self, user_id: str | None = None, limit: int = 20, include_internal: bool = False

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
+from .llm.roles import llm_for
+
 log = logging.getLogger(__name__)
 
 TOOL_TIMEOUT = 30.0
@@ -97,7 +99,8 @@ class Agent:
 
     async def run(self, request, context: str = "") -> AgentResult:
         tools = self.toolbox()
-        if not tools or not await self.kernel.llm.available():
+        llm = llm_for(self.kernel, "agent")
+        if not tools or not await llm.available():
             return AgentResult(text="", fell_back=True)
 
         catalog = "\n".join(f"- {tool.signature()}" for tool in tools.values())
@@ -107,7 +110,7 @@ class Agent:
 
         for step in range(1, max_steps + 1):
             prompt = self._control_prompt(request.text, context, catalog, transcript, step, max_steps)
-            raw = await self.kernel.llm.complete(
+            raw = await llm.complete(
                 prompt, system=CONTROL_SYSTEM, language=request.meta.get("lang")
             )
             action = self._parse(raw)
@@ -135,7 +138,7 @@ class Agent:
         if not calls:
             return AgentResult(text="", steps=max_steps, fell_back=True)
 
-        answer = await self.kernel.llm.complete(
+        answer = await llm.complete(
             self._answer_prompt(request.text, context, transcript),
             system=ANSWER_SYSTEM,
             on_token=request.on_token,

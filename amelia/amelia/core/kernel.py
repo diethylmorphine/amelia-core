@@ -11,8 +11,9 @@ from .bus import EventBus
 from .context import Request, Response
 from .forge import Forge
 from .forge.sandbox import SkillKernel
-from .health import Health
-from .llm.ollama import OllamaProvider
+from .llm.ollama import AvailabilityProbe, OllamaProvider
+from .llm.openai_compat import OpenAICompatibleProvider
+from .llm.roles import RoleProvider
 from .memory.store import MemoryStore
 from .registry import ModuleRegistry
 from .router import Router
@@ -27,24 +28,56 @@ class Kernel:
     def __init__(self, config: Config) -> None:
         self.config = config
         self.bus = EventBus()
-        self.llm = OllamaProvider(
-            config.ollama_url, config.llm_model, config.embed_model,
-            probe_ttl=config.llm_probe_ttl,
-            options=config.sampling,
-            strip_foreign=config.strip_foreign_scripts,
+        self._endpoint_probes: dict[tuple[str, str], AvailabilityProbe] = {}
+        self._role_llms: dict[str, OllamaProvider] = {}
+        self._embedder = (
+            self._make_llm(config.embed_provider, config.llm_model)
+            if config.embed_provider and config.embed_provider != config.llm_provider else None
         )
-        self.memory = MemoryStore(config.db_path, self.llm)
+        self.llm = self._make_llm(config.llm_provider, config.llm_model, embedder=self._embedder)
+        self.memory = MemoryStore(config.db_path, self._embedder or self.llm)
         self.sessions = SessionStore(
-            self.memory, self.llm, config.session_window, config.session_compact_after
+            self.memory, RoleProvider(self, "session"), config.session_window, config.session_compact_after
         )
         self.modules = ModuleRegistry()
-        self.router = Router(self.modules, self.llm)
+        self.router = Router(self.modules, RoleProvider(self, "router"))
         self.agent = Agent(self)
         self.scheduler = Scheduler(self, config.scheduler_tick)
         self.forge = Forge(self)
         self.tracer = Tracer(config.db_path.parent / "trace.jsonl", config.trace_enabled)
-        self.health = Health(self, config.health_host, config.health_port)
         self._started = False
+
+    def llm_for(self, role: str):
+        model = self.config.llm_role_models.get(role)
+        if not model or model == self.config.llm_model:
+            return self.llm
+        if model not in self._role_llms:
+            self._role_llms[model] = self._make_llm(
+                self.config.llm_provider, model, embedder=self._embedder,
+            )
+        return self._role_llms[model]
+
+    def _make_llm(self, name: str, model: str, *, embedder=None) -> OllamaProvider:
+        config = self.config
+        url = config.llm_url if name == config.llm_provider else ""
+        if name == "ollama":
+            provider = OllamaProvider
+            url = url or config.ollama_url
+            options = {**config.sampling, "num_ctx": config.llm_num_ctx}
+        elif name == "openai":
+            provider = OpenAICompatibleProvider
+            url = url or "http://localhost:1234/v1"
+            options = config.sampling
+        else:
+            raise ValueError(f"Неизвестный провайдер модели: {name!r}. Укажите ollama или openai.")
+        endpoint = (url.rstrip("/"), provider.models_path)
+        if endpoint not in self._endpoint_probes:
+            self._endpoint_probes[endpoint] = AvailabilityProbe()
+        return provider(
+            url, model, config.embed_model, timeout=config.llm_timeout, probe_ttl=config.llm_probe_ttl,
+            options=options, strip_foreign=config.strip_foreign_scripts, embedder=embedder,
+            probe=self._endpoint_probes[endpoint],
+        )
 
     # ------------------------------------------------------------------ #
     async def start(self) -> None:
@@ -57,7 +90,6 @@ class Kernel:
         self._started = True
         online = "онлайн" if await self.llm.available() else "офлайн (только правила)"
         log.info("Ядро запущено: модулей %d, модель %s", len(self.modules), online)
-        await self.health.start()
         await self.bus.emit("kernel.started", self)
 
     async def reload_modules(self) -> None:
@@ -133,7 +165,6 @@ class Kernel:
         return response
 
     async def stop(self) -> None:
-        await self.health.stop()
         await self.scheduler.stop()
         for module in self.modules:
             await module.teardown()
